@@ -5,15 +5,18 @@
  * the row looks and behaves exactly like the shipped one — only the expanded
  * diff card renders through this plugin's DiffViewer instead of DiffBlock.
  *
- * dsh 0.2.1-rc.2 contract: the keyed `tool.call.toolview` owner supplies one
+ * dsh 0.2.2 contract: the keyed `tool.call.toolview` owner supplies one
  * explicit phase (`preparing` | `start` | `result`), each carrying a lazy `args`
  * view over the call's top-level fields (incomplete while preparing), plus the
  * framework's `useDisclosure` hook (bound to the enclosing Turn's reset source,
- * so a row hidden by its Turn comes back collapsed) and the localized `t` seat
- * declared by this plugin's registration (`locale: 'conversation'`). The row
- * model derivation (title/summary/path/output/error/state) mirrors the stock
- * tool-call model for the edit/write variants; the CSS classes come from the
- * ui-tool package's exported src subpath (inlined into this bundle).
+ * so a row hidden by its Turn comes back collapsed), the global context-menu
+ * hook, and the localized `t` seat declared by this plugin's registration
+ * (`locale: 'conversation'`). The registration also injects the file path
+ * resolver 0.2.2 gives file-bearing tool views, so the summary opens the same
+ * Session file menu as the shipped row. The row model derivation
+ * (title/summary/path/output/error/state) mirrors the stock tool-call model for
+ * the edit/write variants; the CSS classes come from the ui-tool package's
+ * exported src subpath (inlined into this bundle).
  *
  * `MutationRow` is the registered component; the two phase components below it
  * take only the inputs they read, so a spec can render the row without
@@ -29,11 +32,13 @@ import type {
 } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { PropsLocale, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
+import type { ToolFileInjected } from '@deepseek-ai/dsh-client-ui-tool/src/client/tool/file-menu.ts'
 // The stock row's stylesheet, imported through the package's exported src
 // subpath and inlined — the takeover row renders with the exact stock chrome.
 import rowCss from '@deepseek-ai/dsh-client-ui-tool/src/client/tool/components/ToolRow.module.css'
 import { DiffViewer } from './DiffViewer.tsx'
 import { diffCardModel, type LazyToolArgs } from './diffcard-contract.ts'
+import type { FileMenuTriggerProps } from './file-menu.ts'
 
 /** Row state semantic; colors self-supplied via StateDot. */
 type MutationRowState = 'running' | 'ok' | 'error' | 'stopped'
@@ -45,8 +50,15 @@ type DispatchedBlock = StartedToolCall | ToolResultNode
 type Translate = TranslateNS<'conversation'>
 
 /** Full props of the registered takeover row: the keyed toolview owner
- *  currency plus the locale seat this plugin's registration declares. */
-export type MutationRowProps = ToolCallViewProps & PropsLocale<'conversation'>
+ *  currency, the file gesture seats this plugin's registration injects, and
+ *  the locale seat it declares. */
+export type MutationRowProps = ToolCallViewProps & ToolFileInjected & PropsLocale<'conversation'>
+
+/** Bind one displayed path to the Session file context menu.
+ *  @param path - caller-recorded path, when the row already knows it.
+ *  @returns trigger props for the path element, or undefined when the shell
+ *  publishes no menu (older hosts) or the row has no path yet. */
+export type FileMenuFor = (path: string | undefined) => FileMenuTriggerProps | undefined
 
 /** Inputs of the dispatched/settled row (the seats it actually reads). */
 export interface StartedRowProps {
@@ -57,6 +69,8 @@ export interface StartedRowProps {
   inspect?: (() => void) | undefined
   useDisclosure: UseDisclosure
   t: Translate
+  /** File context-menu binding for the summary path. */
+  fileMenu?: FileMenuFor | undefined
 }
 
 /** Inputs of the preparing row (the seats it actually reads). */
@@ -66,6 +80,8 @@ export interface PreparingRowProps {
   block: PreparingToolCall
   useDisclosure: UseDisclosure
   t: Translate
+  /** File context-menu binding for the streamed path once it closes. */
+  fileMenu?: FileMenuFor | undefined
 }
 
 /** The row's shared icon (stock FileMutationRow chrome). */
@@ -226,6 +242,16 @@ export function defaultOpenFor(toolName: string, block: DispatchedBlock): boolea
  * @returns the preparing or dispatched row.
  */
 export function MutationRow(props: MutationRowProps) {
+  // dsh 0.2.2 delivers the global context-menu hook to every Slot component;
+  // the optional call keeps the row working on a 0.2.1 host, where the seat is
+  // absent and the path stays a plain click target.
+  const menu = props.useContextMenu?.()
+  const fileMenu: FileMenuFor = (path) => path === undefined || menu === undefined
+    ? undefined
+    : menu.getTriggerProps(() => ({
+      kind: 'file',
+      value: { sessionId: props.sessionId, path: props.resolveFilePath(path) },
+    }))
   return props.phase === 'preparing'
     ? (
       <PreparingMutationRow
@@ -233,6 +259,7 @@ export function MutationRow(props: MutationRowProps) {
         block={props.block}
         useDisclosure={props.useDisclosure}
         t={props.t}
+        fileMenu={fileMenu}
       />
     )
     : (
@@ -244,6 +271,7 @@ export function MutationRow(props: MutationRowProps) {
         inspect={props.inspect}
         useDisclosure={props.useDisclosure}
         t={props.t}
+        fileMenu={fileMenu}
       />
     )
 }
@@ -256,7 +284,7 @@ export function MutationRow(props: MutationRowProps) {
  * @param props - preparing-phase row inputs.
  * @returns the non-expandable preparing row.
  */
-export function PreparingMutationRow({ toolName, block, useDisclosure, t }: PreparingRowProps) {
+export function PreparingMutationRow({ toolName, block, useDisclosure, t, fileMenu }: PreparingRowProps) {
   const { expanded, toggle } = useDisclosure()
   // A half-streamed path would truncate mid-directory and name the wrong file,
   // so the path shows only once its closing quote arrived (stock rule).
@@ -264,6 +292,7 @@ export function PreparingMutationRow({ toolName, block, useDisclosure, t }: Prep
   const summary = closedPath === undefined || closedPath === '' ? firstLine(block.callId) : firstLine(closedPath)
   const kilobytes = contentKilobytes(block.args)
   const size = kilobytes === null ? null : t('tool.preparing.content', { kilobytes })
+  const menuProps = fileMenu?.(closedPath === undefined || closedPath === '' ? undefined : closedPath)
   return (
     <div className={rowCss.root} data-variant={variantOf(toolName)} data-tool={toolName}
       data-state="preparing" data-diff-viewer-row="">
@@ -281,7 +310,7 @@ export function PreparingMutationRow({ toolName, block, useDisclosure, t }: Prep
         collapsedContent={(
           <>
             <span className={rowCss.sep} aria-hidden />
-            <span className={rowCss.summary}><TextShimmer>{summary}</TextShimmer></span>
+            <span className={rowCss.summary} {...menuProps}><TextShimmer>{summary}</TextShimmer></span>
             {size !== null && <span className={rowCss.summarySuffix}>{size}</span>}
           </>
         )}
@@ -298,7 +327,7 @@ export function PreparingMutationRow({ toolName, block, useDisclosure, t }: Prep
  * @returns the disclosure row.
  */
 export function StartedMutationRow({
-  toolName, block, cwd, openFile, inspect, useDisclosure, t,
+  toolName, block, cwd, openFile, inspect, useDisclosure, t, fileMenu,
 }: StartedRowProps) {
   const { expanded, setExpanded, toggle } = useDisclosure()
   // The default-open rule is decided once per row, and only for work the user is
@@ -328,6 +357,7 @@ export function StartedMutationRow({
   const failureLine = model.state === 'error' ? model.errorSummary ?? null : null
   const summaryText = failureLine ?? model.summary
   const fileLink = model.filePath !== undefined && failureLine === null
+  const menuProps = fileLink ? fileMenu?.(model.filePath) : undefined
   const openFilePath = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation()
     if (model.filePath !== undefined) openFile(model.filePath)
@@ -355,7 +385,16 @@ export function StartedMutationRow({
           <>
             <span className={rowCss.sep} aria-hidden />
             {fileLink ? (
-              <button type="button" className={rowCss.fileLink} onClick={openFilePath} onKeyDown={fileLinkKeyDown}>
+              <button
+                type="button"
+                className={rowCss.fileLink}
+                {...menuProps}
+                onClick={openFilePath}
+                onKeyDown={(event) => {
+                  fileLinkKeyDown(event)
+                  menuProps?.onKeyDown?.(event)
+                }}
+              >
                 <TextShimmer>{summaryText}</TextShimmer>
               </button>
             ) : (

@@ -4,7 +4,7 @@
 
 DSH Web GUI 的 PiUI 风格 diff 查看器插件：替换 write/edit 工具调用的 diff 渲染（原 DiffBlock）。
 
-> 目标版本：**dsh 0.2.1-rc.2**（client 插件的 keyed toolview 契约：`phase` 三阶段 props、**每个阶段都带的 lazy `args` 视图**、框架 `useDisclosure`、注册声明的 `locale` 座位）。
+> 目标版本：**dsh 0.2.2-rc.1**（keyed toolview 契约自 0.2.1-rc.2 起未变：`phase` 三阶段 props、**每个阶段都带的 lazy `args` 视图**、框架 `useDisclosure`、注册声明的 `locale` 座位；0.2.2 追加了全局 `useContextMenu` hook 与文件行的 `resolveFilePath` slot 注入，见「文件右键菜单」）。
 
 - **统一/并排行号**：unified 单栏默认（同一 gutter 并排显示旧/新行号），split 双栏可选（`viewMode`）
 - **真实文件行号**：已完成的 edit/write 顶层调用，行号 gutter 显示**文件中的真实行号**（GitHub 式 `@@` 位置），不是片段内 1..N 重新计数；新建文件（create）显示 1..N
@@ -20,13 +20,14 @@ DSH Web GUI 的 PiUI 风格 diff 查看器插件：替换 write/edit 工具调�
 
 插件通过 **keyed 接管**替换 write/edit 的工具行渲染：ui-tool 的 `tool.call.toolview` 槽是开放 key 域，同一 key 以**更低 priority 阴影**（最低优先渲染）。插件注册 `edit`/`write` 键（priority -1，`locale: 'conversation'` 取官方行的本地化文案），接管后的行**完全复刻官方 FileMutationRow**（复用官方 ToolRow 样式 + DisclosureRow/StateDot 等平台组件，`phase === 'preparing'` 时渲染官方同款不可展开的准备行），只把展开后的 diff 卡换成 PiUI 风格 DiffViewer——**不改任何核心，纯插件**，卸载即还原官方行。
 
-- **三阶段 props**：0.2.1-rc.2 的 toolview owner 显式给出 `phase`（`preparing`/`start`/`result`），**每个阶段都带同一份 lazy `args` 视图**（`has`/`complete`/`text`/`stringLength`，preparing 阶段可能还在增长），所以 `PreparingToolCall` 不再是“没有参数”——准备行能立刻显示已闭合的 `file_path` 和已到达的内容大小（KB）。`start` 另有 `argsRaw`，`result` 是 `ToolResultNode`（`call`/`args`/`name`/`meta`/`isError`）。**0.2.1 移除了旧的 slot 级 `useToolCallArgumentsPartial` hook**，插件不再依赖它。
+- **三阶段 props**：0.2.1-rc.2 起（0.2.2 未变）的 toolview owner 显式给出 `phase`（`preparing`/`start`/`result`），**每个阶段都带同一份 lazy `args` 视图**（`has`/`complete`/`text`/`stringLength`，preparing 阶段可能还在增长），所以 `PreparingToolCall` 不再是“没有参数”——准备行能立刻显示已闭合的 `file_path` 和已到达的内容大小（KB）。`start` 另有 `argsRaw`，`result` 是 `ToolResultNode`（`call`/`args`/`name`/`meta`/`isError`）。**0.2.1 移除了旧的 slot 级 `useToolCallArgumentsPartial` hook**，插件不再依赖它。
+- **文件右键菜单（0.2.2）**：官方文件行在 0.2.2 把路径接到全局 `useContextMenu`，并在注册时注入 `resolveFilePath`（按手势发生时的 Session `workingDirectory` 解析）。接管行同样声明 `sessions` 注入并把菜单绑到路径上，因此右键/Shift+F10 打开的文件菜单与官方行一致；0.2.1 宿主没有这个 hook 时自动退化为普通点击打开。`apply_patch` 是 0.2.2 新增的**可选**工具（官方 preset 默认 `applyPatch: false`），本插件仍只接管 `edit`/`write`，启用该工具时由官方行渲染。
 - **展开状态归框架**：行不再自带 `useState`，改用 owner 注入的 `useDisclosure`（绑定所属 Turn 的重置源）。所以 Chat 的「收起时机」设置直接生效：Turn 折叠时框架把 generation 推进一格，卡片自行收起——本插件**不会**把它重新打开（每行只决定一次）。"落定即默认展开"只在结果事件时间戳距今 60s 内生效，因此重放/刷新出来的历史卡片保持折叠
 - **真实行号机制**：核心的 `FileDiff` 契约只有 `{ path, oldText, newText }`，工具执行时 hunk 的真实起始行（`structuredPatch` 的 `oldStart`/`newStart`）被核心丢弃。插件的 host 半（`lib/index.js`）监听 `agent/created`，在每个 agent 自己的 layer 上 re-register 一份 `edit`/`write` **shadow 定义**（官方 schedule 插件同款模式）：schema/render/execute 全部**原样复用原定义**（`...original`），只替换 `output.presentationMeta` 为带行号的版本——用与核心相同的 `structuredPatch`（context 3）复算 hunk，把 `oldStart`/`newStart` 镌进 meta 的 diffs。零额外 diff 计算（同一次 `structuredPatch` 多带两个字段），文件读写语义不变（execute 引用原闭包）。
 - **行号透传**：`oldStart`/`newStart` 随 `tool/result` 的 meta 落盘，穿过核心 `diffsFromMeta` 的窄化（只校验三个固定字段、额外字段原样保留）与插件自身的 `narrowDiffs`（畸形值拒绝），到达 DiffViewer 渲染真实行号。
 - **无锚点安全降级**：老会话日志（meta 无行号）与 PTC 嵌套子调用（核心在 `exec.parent` 存在时短路 `presentationMeta`，meta 恒缺失）没有锚点 → 行号 gutter 隐藏（回到无行号的 diff 块），绝不显示编造的假行号。create（`oldText: null`）的 newText 即整个新文件，1..N 真实 → 显示。
 - **不限制高度**：展开的 diff 直接撑开显示完整内容（不套滚动容器），窗口化渲染保证超大 diff 依然高效
-- **diff 数据（dsh 0.2.1-rc.2 契约）**：Host 的 `presentCall`/`presentResult` 视图不再进入 Client，diff 卡完全从**原始事件字段**派生——`preparing` 阶段无 diff（参数还在增长），`start` 阶段用 lazy `args` 推导的调用时 diff（edit 的 old_string→new_string、write 的整文件内容），settled 用 `tool/result` 落盘的 `meta.diffs`（应用后的 hunks，即行号所在的通道）；执行错误走官方行的错误摘要 + IN/OUT 卡
+- **diff 数据（dsh 0.2.2-rc.1；自 0.2.1-rc.2 未变）**：Host 的 `presentCall`/`presentResult` 视图不再进入 Client，diff 卡完全从**原始事件字段**派生——`preparing` 阶段无 diff（参数还在增长），`start` 阶段用 lazy `args` 推导的调用时 diff（edit 的 old_string→new_string、write 的整文件内容），settled 用 `tool/result` 落盘的 `meta.diffs`（应用后的 hunks，即行号所在的通道）；执行错误走官方行的错误摘要 + IN/OUT 卡
 - **卡片路径用调用方的写法**：0.2.1 的 write/edit 结果把 `path` 记成文件系统执行世界的规范绝对路径（`ctx.fs.processPath`），而行的摘要与 `openFile` 用的都是调用自己的 `file_path`；卡片把 hunk 的 path 统一成调用方路径，一张卡不会用两种写法指同一个文件（窗口截断、拿不到参数时保留 meta 里的路径）
 - **嵌套兜底**：Code Dispatch 子调用（PTC 模式）的 meta 恒缺失（同上），插件回退到参数的调用时 diff——与官方行渲染同一调用的 running 态一致
 
@@ -79,7 +80,7 @@ dsh plugin --profile web add "file:///C:/path/to/dsh-diff-viewer/dist/dsh-extern
 ### 开发环境（从源码）
 
 ```sh
-# devDependencies 用 link: 指向 ../deepseek-harness（本地 deepseek-harness checkout，0.2.1-rc.2）
+# devDependencies 用 link: 指向 ../deepseek-harness（本地 deepseek-harness checkout，dsh-v0.2.2-rc.1）
 pnpm install && pnpm run check    # typecheck + test + build
 # 直接安装本地目录，或 npm pack 后装 tarball：
 dsh plugin --profile web add E:\dev\dsh-diff-viewer

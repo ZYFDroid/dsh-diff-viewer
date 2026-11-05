@@ -22,7 +22,7 @@ import {
 import { callTimeDiffs, callTimeDiffsFromArgs, diffCardModel } from '../src/client/diffcard-contract.ts'
 import { apply } from '../src/client/index.tsx'
 import {
-  contentKilobytes, defaultOpenFor, PreparingMutationRow, StartedMutationRow,
+  contentKilobytes, defaultOpenFor, MutationRow, PreparingMutationRow, StartedMutationRow,
 } from '../src/client/mutation-row.tsx'
 import type { StartedRowProps } from '../src/client/mutation-row.tsx'
 
@@ -1129,6 +1129,28 @@ describe('MutationRow', () => {
     expect(contentKilobytes(argsOf('{"file_path":"b.ts"'))).toBeNull()
   })
 
+  it('binds the path to the file context menu with a gesture-time resolution', () => {
+    const getTriggerProps = vi.fn((_target: unknown) => ({ onContextMenu: vi.fn() }))
+    const resolveFilePath = vi.fn((path: string) => `/live/${path}`)
+    const props = {
+      ...rowProps('edit', settledEdit()),
+      phase: 'result',
+      callId: 'c1',
+      toolName: 'edit',
+      sessionId: 's1',
+      useContextMenu: () => ({ getTriggerProps }),
+      resolveFilePath,
+      loadImage: vi.fn(),
+      t,
+    } as unknown as Parameters<typeof MutationRow>[0]
+    render(<MutationRow {...props} />)
+    // The row renders at least once; the last render's binding is the live one.
+    expect(getTriggerProps).toHaveBeenCalled()
+    const target = (getTriggerProps.mock.lastCall![0] as () => unknown)()
+    expect(target).toEqual({ kind: 'file', value: { sessionId: 's1', path: '/live/a.ts' } })
+    expect(resolveFilePath).toHaveBeenCalledWith('a.ts')
+  })
+
   it('registers the takeover rows for both mutation keys under the conversation locale', () => {
     // The slots service double: `inject` runs the contribution generator (the
     // framework's own inject helper does the same) and records every
@@ -1140,11 +1162,17 @@ describe('MutationRow', () => {
         inject: (_name: string, factory: () => Generator<unknown>) => { [...factory()] },
         register: (options: unknown) => { registered.push(options); return () => {} },
       },
+      sessions: {
+        list: { getSnapshot: () => ({ byId: { s1: { cwd: '/workspace' } } }) },
+        binding: () => undefined,
+      },
     }
     apply(ctx as unknown as Parameters<typeof apply>[0])
     expect(registered).toEqual([
-      { name: 'tool.call.toolview', key: 'edit', locale: 'conversation', priority: -1 },
-      { name: 'tool.call.toolview', key: 'write', locale: 'conversation', priority: -1 },
+      { name: 'tool.call.toolview', key: 'edit', locale: 'conversation', priority: -1, inject: expect.any(Function) },
+      { name: 'tool.call.toolview', key: 'write', locale: 'conversation', priority: -1, inject: expect.any(Function) },
     ])
+    const edit = registered[0] as { inject: (sessionId: string) => { resolveFilePath: (path: string) => string } }
+    expect(edit.inject('s1').resolveFilePath('src/a.ts')).toBe('/workspace/src/a.ts')
   })
 })

@@ -1,7 +1,8 @@
 /** Local diff-card derivation for the diff-viewer plugin: the pure projection
  *  from a dispatched or settled Tool block to the hunks the DiffViewer draws.
  *
- *  dsh 0.2.1-rc.2 tool contract: the keyed `tool.call.toolview` owner hands the
+ *  dsh 0.2.2-rc.1 tool contract (unchanged since 0.2.1-rc.2): the keyed
+ *  `tool.call.toolview` owner hands the
  *  component one explicit phase — `preparing` (a named call whose arguments are
  *  still arriving), `start` (dispatched arguments, no result), or `result` (the
  *  settled `ToolResultNode`). Every phase carries the same lazy `args` view over
@@ -156,7 +157,7 @@ function withDisplayPath(diffs: DiffHunk[], path: string | undefined): DiffHunk[
 }
 
 /** Derive the diff-card props for a Tool block, or null when this call is not a
- *  diff card. dsh 0.2.1-rc.2 derivation: a preparing call has no complete
+ *  diff card. dsh 0.2.2-rc.1 derivation: a preparing call has no complete
  *  arguments yet, a dispatched call renders the args-derived call-time diff, and
  *  a settled call uses the applied hunks from the durable result `meta` — the
  *  channel the plugin's host half enhances with real line numbers — replacing

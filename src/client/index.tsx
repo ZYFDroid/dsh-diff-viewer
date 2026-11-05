@@ -21,11 +21,14 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis'
 // inject hooks) — the slots service lives in ui-renderer, the Tool slot
 // contract in ui-tool.
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
-import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
+// dsh 0.2.2's file-bearing rows resolve an argument path against the live
+// Session directory through a Slot-level inject face; the binder carries the
+// Session-service Context merge this registration reads.
+import { filePathInject } from './file-menu.ts'
 import { MutationRow } from './mutation-row.tsx'
 
-/** Required service: the slot registry. */
-export const inject = ['slots']
+/** Required services: the slot registry and the Session directory. */
+export const inject = ['slots', 'sessions']
 
 /** The tool keys this plugin takes over (the wire tools that emit diff cards). */
 const MUTATION_TOOLS = ['edit', 'write'] as const
@@ -44,6 +47,7 @@ const NS = 'conversation'
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
+  const fileInject = filePathInject(ctx)
   ctx.slots.inject('tool.call.toolview', function* () {
     for (const key of MUTATION_TOOLS) {
       yield ctx.slots.register({
@@ -51,6 +55,7 @@ export function apply(ctx: ClientContext): void {
         key,
         locale: NS,
         priority: -1,
+        inject: fileInject,
       }, MutationRow)
     }
   })
