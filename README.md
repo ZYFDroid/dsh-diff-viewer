@@ -4,7 +4,7 @@
 
 DSH Web GUI 的 PiUI 风格 diff 查看器插件：替换 write/edit 工具调用的 diff 渲染（原 DiffBlock）。
 
-> 目标版本：**dsh 0.2.2-rc.1**（keyed toolview 契约自 0.2.1-rc.2 起未变：`phase` 三阶段 props、**每个阶段都带的 lazy `args` 视图**、框架 `useDisclosure`、注册声明的 `locale` 座位；0.2.2 追加了全局 `useContextMenu` hook 与文件行的 `resolveFilePath` slot 注入，见「文件右键菜单」）。
+> 目标版本：**dsh 0.2.2-rc.3**（keyed toolview 契约自 0.2.1-rc.2 起未变：`phase` 三阶段 props、**每个阶段都带的 lazy `args` 视图**、框架 `useDisclosure`、注册声明的 `locale` 座位；0.2.2 追加了全局 `useContextMenu` hook 与文件行的 `resolveFilePath` slot 注入，见「文件右键菜单」。rc.2 只给官方 `ToolRow` 加了多文件 patch 摘要样式，rc.3 只加会话导入，均未改本插件使用的契约）。
 
 - **统一/并排行号**：unified 单栏默认（同一 gutter 并排显示旧/新行号），split 双栏可选（`viewMode`）
 - **真实文件行号**：已完成的 edit/write 顶层调用，行号 gutter 显示**文件中的真实行号**（GitHub 式 `@@` 位置），不是片段内 1..N 重新计数；新建文件（create）显示 1..N
@@ -27,7 +27,7 @@ DSH Web GUI 的 PiUI 风格 diff 查看器插件：替换 write/edit 工具调�
 - **行号透传**：`oldStart`/`newStart` 随 `tool/result` 的 meta 落盘，穿过核心 `diffsFromMeta` 的窄化（只校验三个固定字段、额外字段原样保留）与插件自身的 `narrowDiffs`（畸形值拒绝），到达 DiffViewer 渲染真实行号。
 - **无锚点安全降级**：老会话日志（meta 无行号）与 PTC 嵌套子调用（核心在 `exec.parent` 存在时短路 `presentationMeta`，meta 恒缺失）没有锚点 → 行号 gutter 隐藏（回到无行号的 diff 块），绝不显示编造的假行号。create（`oldText: null`）的 newText 即整个新文件，1..N 真实 → 显示。
 - **不限制高度**：展开的 diff 直接撑开显示完整内容（不套滚动容器），窗口化渲染保证超大 diff 依然高效
-- **diff 数据（dsh 0.2.2-rc.1；自 0.2.1-rc.2 未变）**：Host 的 `presentCall`/`presentResult` 视图不再进入 Client，diff 卡完全从**原始事件字段**派生——`preparing` 阶段无 diff（参数还在增长），`start` 阶段用 lazy `args` 推导的调用时 diff（edit 的 old_string→new_string、write 的整文件内容），settled 用 `tool/result` 落盘的 `meta.diffs`（应用后的 hunks，即行号所在的通道）；执行错误走官方行的错误摘要 + IN/OUT 卡
+- **diff 数据（dsh 0.2.2-rc.3；自 0.2.1-rc.2 未变）**：Host 的 `presentCall`/`presentResult` 视图不再进入 Client，diff 卡完全从**原始事件字段**派生——`preparing` 阶段无 diff（参数还在增长），`start` 阶段用 lazy `args` 推导的调用时 diff（edit 的 old_string→new_string、write 的整文件内容），settled 用 `tool/result` 落盘的 `meta.diffs`（应用后的 hunks，即行号所在的通道）；执行错误走官方行的错误摘要 + IN/OUT 卡
 - **卡片路径用调用方的写法**：0.2.1 的 write/edit 结果把 `path` 记成文件系统执行世界的规范绝对路径（`ctx.fs.processPath`），而行的摘要与 `openFile` 用的都是调用自己的 `file_path`；卡片把 hunk 的 path 统一成调用方路径，一张卡不会用两种写法指同一个文件（窗口截断、拿不到参数时保留 meta 里的路径）
 - **嵌套兜底**：Code Dispatch 子调用（PTC 模式）的 meta 恒缺失（同上），插件回退到参数的调用时 diff——与官方行渲染同一调用的 running 态一致
 
@@ -80,7 +80,7 @@ dsh plugin --profile web add "file:///C:/path/to/dsh-diff-viewer/dist/dsh-extern
 ### 开发环境（从源码）
 
 ```sh
-# devDependencies 用 link: 指向 ../deepseek-harness（本地 deepseek-harness checkout，dsh-v0.2.2-rc.1）
+# devDependencies 用 link: 指向 ../deepseek-harness（本地 deepseek-harness checkout，dsh-v0.2.2-rc.3）
 pnpm install && pnpm run check    # typecheck + test + build
 # 直接安装本地目录，或 npm pack 后装 tarball：
 dsh plugin --profile web add E:\dev\dsh-diff-viewer

@@ -1,6 +1,6 @@
 {
   "id": "@dsh-external/dsh-diff-viewer",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "main": "./lib/index.js",
   "client": {
     "main": "./lib/client.js",
