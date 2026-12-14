@@ -1,0 +1,58 @@
+/*
+ * Inspect pill of the takeover row.
+ *
+ * dsh 0.3.0 moved the stock ToolRow's inspect affordance into the shared
+ * `InspectButton` primitive and removed `.inspectButton` from
+ * `ToolRow.module.css`, which this plugin inlines. The takeover row keeps its
+ * own copy of that chrome so it renders the same pill on hosts that predate
+ * the primitive, and gains the same hover reveal through the row-local
+ * `[data-inspect-scope]` marker.
+ */
+.inspectButton {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 4px;
+  margin: 4px 0 2px 4px;
+  padding: 2px 8px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 999px;
+  corner-shape: round;
+  /* Base background, not bg-overlay: the overlay token is a raised dark
+     surface and reads too heavy for a quiet in-flow affordance. */
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.inspectButton:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: hover) {
+  [data-inspect-scope]:hover .inspectButton {
+    opacity: 1;
+  }
+
+  /* Solid hover fill (a translucent token would let content bleed through). */
+  .inspectButton:hover {
+    background: var(--dsw-alias-interactive-bg-hover-solid);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+@media (hover: none) {
+  .inspectButton {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inspectButton {
+    transition: none;
+  }
+}

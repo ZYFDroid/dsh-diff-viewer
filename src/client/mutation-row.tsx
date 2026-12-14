@@ -5,14 +5,14 @@
  * the row looks and behaves exactly like the shipped one — only the expanded
  * diff card renders through this plugin's DiffViewer instead of DiffBlock.
  *
- * dsh 0.2.2 contract: the keyed `tool.call.toolview` owner supplies one
+ * dsh 0.3.0 contract: the keyed `tool.call.toolview` owner supplies one
  * explicit phase (`preparing` | `start` | `result`), each carrying a lazy `args`
  * view over the call's top-level fields (incomplete while preparing), plus the
  * framework's `useDisclosure` hook (bound to the enclosing Turn's reset source,
  * so a row hidden by its Turn comes back collapsed), the global context-menu
  * hook, and the localized `t` seat declared by this plugin's registration
  * (`locale: 'conversation'`). The registration also injects the file path
- * resolver 0.2.2 gives file-bearing tool views, so the summary opens the same
+ * resolver file-bearing tool views receive, so the summary opens the same
  * Session file menu as the shipped row. The row model derivation
  * (title/summary/path/output/error/state) mirrors the stock tool-call model for
  * the edit/write variants; the CSS classes come from the ui-tool package's
@@ -36,6 +36,10 @@ import type { ToolFileInjected } from '@deepseek-ai/dsh-client-ui-tool/src/clien
 // The stock row's stylesheet, imported through the package's exported src
 // subpath and inlined — the takeover row renders with the exact stock chrome.
 import rowCss from '@deepseek-ai/dsh-client-ui-tool/src/client/tool/components/ToolRow.module.css'
+// dsh 0.3.0 removed `.inspectButton` from the stock ToolRow stylesheet (the
+// stock row now renders the shared InspectButton primitive); the takeover row
+// keeps its own copy of that chrome.
+import inspectCss from './mutation-row.module.css'
 import { DiffViewer } from './DiffViewer.tsx'
 import { diffCardModel, type LazyToolArgs } from './diffcard-contract.ts'
 import type { FileMenuTriggerProps } from './file-menu.ts'
@@ -294,7 +298,7 @@ export function PreparingMutationRow({ toolName, block, useDisclosure, t, fileMe
   const size = kilobytes === null ? null : t('tool.preparing.content', { kilobytes })
   const menuProps = fileMenu?.(closedPath === undefined || closedPath === '' ? undefined : closedPath)
   return (
-    <div className={rowCss.root} data-variant={variantOf(toolName)} data-tool={toolName}
+    <div className={rowCss.root} data-inspect-scope data-variant={variantOf(toolName)} data-tool={toolName}
       data-state="preparing" data-diff-viewer-row="">
       <span className={rowCss.visuallyHidden}>{t('row.preparing')}</span>
       <DisclosureRow
@@ -366,7 +370,7 @@ export function StartedMutationRow({
     if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
   }
   return (
-    <div className={rowCss.root} data-variant={model.variant} data-tool={toolName}
+    <div className={rowCss.root} data-inspect-scope data-variant={model.variant} data-tool={toolName}
       data-state={model.state} data-diff-viewer-row="">
       {status !== null && <span className={rowCss.visuallyHidden}>{status}</span>}
       <DisclosureRow
@@ -436,7 +440,7 @@ export function StartedMutationRow({
               </>
             )}
           {inspect !== undefined && (
-            <button type="button" className={rowCss.inspectButton} onClick={inspect}>
+            <button type="button" className={inspectCss.inspectButton} onClick={inspect}>
               <IconInspectOutlineRegular />
               {t('row.inspect')}
             </button>
