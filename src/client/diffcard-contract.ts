@@ -74,10 +74,55 @@ function stringArg(args: Record<string, unknown>, key: string): string | undefin
   return typeof value === 'string' ? value : undefined
 }
 
+const PATCH_BEGIN = '*** Begin Patch'
+const PATCH_END = '*** End Patch'
+const PATCH_ADD = '*** Add File: '
+
+/**
+ * Derive the whole-file create hunks an `apply_patch` text adds. The tool's
+ * durable metadata omits creations (as the core's `patchPresentationMeta`
+ * does), so the patch text is the only truthful source for their content; it
+ * lives in the recorded call arguments already. Only a complete, well-framed
+ * patch names files; its added lines are the new file's lines verbatim.
+ * @param input - complete patch text.
+ * @returns one create hunk per added file, in patch order (possibly empty).
+ */
+export function patchAddDiffs(input: string): DiffHunk[] {
+  let lines = input.split(/\r?\n/u)
+  const first = lines[0]?.trim() ?? ''
+  const last = lines.at(-1)?.trim() ?? ''
+  if (['<<EOF', "<<'EOF'", '<<"EOF"'].includes(first) && last.endsWith('EOF') && lines.length >= 4) {
+    lines = lines.slice(1, -1)
+  }
+  if ((lines[0]?.trim() ?? '') !== PATCH_BEGIN || (lines.at(-1)?.trim() ?? '') !== PATCH_END) return []
+  const diffs: DiffHunk[] = []
+  let path: string | undefined
+  let content: string[] = []
+  const flush = (): void => {
+    if (path !== undefined) diffs.push({ path, oldText: null, newText: content.join('\n') })
+    path = undefined
+    content = []
+  }
+  for (let index = 1; index < lines.length - 1; index++) {
+    const line = lines[index] ?? ''
+    const header = line.trimEnd()
+    if (header.startsWith('*** ')) {
+      flush()
+      if (header.startsWith(PATCH_ADD)) path = header.slice(PATCH_ADD.length)
+    } else if (path !== undefined && line.startsWith('+')) {
+      content.push(line.slice(1))
+    }
+  }
+  flush()
+  return diffs
+}
+
 /** The call-time diff hunks the mutation tools' own `presentCall` derives from
  *  their arguments: an edit renders its literal old_string→new_string
  *  replacement, a write renders its full content as a create (`oldText: null`,
- *  which also represents an overwrite without prior content). Code Dispatch
+ *  which also represents an overwrite without prior content). An `apply_patch`
+ *  contributes only its added files' whole-file creates (its durable metadata
+ *  carries every other hunk). Code Dispatch
  *  sub-calls never carry wire meta (the core short-circuits `presentationMeta`
  *  under a parent execution), so this args fallback is the only diff material
  *  those cards can render — mirroring what the stock row shows for the same
@@ -102,6 +147,12 @@ export function callTimeDiffs(toolName: string, argsRaw: string): DiffHunk[] | n
     if (path === undefined || oldString === undefined || newString === undefined) return null
     return [{ path, oldText: oldString || null, newText: newString }]
   }
+  if (toolName === 'apply_patch') {
+    const input = stringArg(args, 'input')
+    if (input === undefined) return null
+    const adds = patchAddDiffs(input)
+    return adds.length === 0 ? null : adds
+  }
   return null
 }
 
@@ -116,6 +167,13 @@ export function callTimeDiffs(toolName: string, argsRaw: string): DiffHunk[] | n
  * @returns the call-time hunks, or null when the tool or its arguments do not map.
  */
 export function callTimeDiffsFromArgs(toolName: string, args: LazyToolArgs): DiffHunk[] | null {
+  if (toolName === 'apply_patch') {
+    if (!args.complete('input')) return null
+    const input = args.text('input')
+    if (input === undefined) return null
+    const adds = patchAddDiffs(input)
+    return adds.length === 0 ? null : adds
+  }
   const path = args.text('file_path')
   if (path === undefined || path === '') return null
   if (toolName === 'write') {
@@ -179,7 +237,16 @@ export function diffCardModel(block: ToolCallBlock): DiffCardModel | null {
   // replace the call-time diff.
   if (typeof block.meta === 'object' && block.meta !== null && !Array.isArray(block.meta)) {
     const diffs = narrowDiffs((block.meta as Record<string, unknown>).diffs)
-    if (diffs !== null) return { card: { diffs: withDisplayPath(diffs, displayPathOf(block)) } }
+    if (diffs !== null) {
+      // The core omits creations from apply_patch metadata; add them from the
+      // recorded patch text unless the patch stopped (a skipped add is not on
+      // disk). Updates and removals stay exactly as the host half recorded them.
+      const stopped = (block.meta as Record<string, unknown>).stopped === true
+      const additions = block.name === 'apply_patch' && !stopped
+        ? callTimeDiffsFromArgs('apply_patch', block.args) ?? []
+        : []
+      return { card: { diffs: withDisplayPath([...diffs, ...additions], displayPathOf(block)) } }
+    }
   }
   // A settled code-dispatch sub-call never carries meta (the core short-circuits
   // `output.presentationMeta` under a parent execution, and a nested dispatch

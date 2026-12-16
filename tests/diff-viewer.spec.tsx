@@ -19,10 +19,10 @@ import {
   copyText, diffStats, DiffViewer, displayMaxChars, expandRegion, isTooFragmented, langFromPath, lineNumberColumnWidth,
   resolveDiffViewMode, separatorDirections,
 } from '../src/client/DiffViewer.tsx'
-import { callTimeDiffs, callTimeDiffsFromArgs, diffCardModel } from '../src/client/diffcard-contract.ts'
+import { callTimeDiffs, callTimeDiffsFromArgs, diffCardModel, patchAddDiffs } from '../src/client/diffcard-contract.ts'
 import { apply } from '../src/client/index.tsx'
 import {
-  contentKilobytes, defaultOpenFor, MutationRow, PreparingMutationRow, StartedMutationRow,
+  contentKilobytes, defaultOpenFor, MutationRow, patchTargets, PreparingMutationRow, StartedMutationRow,
 } from '../src/client/mutation-row.tsx'
 import type { StartedRowProps } from '../src/client/mutation-row.tsx'
 
@@ -982,6 +982,44 @@ describe('diffCardModel', () => {
     expect(diffCardModel(settled('bash', JSON.stringify({ command: 'ls' })))).toBeNull()
   })
 
+  it('keeps every file hunk of a settled apply_patch result', () => {
+    const diffs = [
+      { path: 'a.ts', oldText: 'x', newText: 'y', oldStart: 4, newStart: 4 },
+      { path: 'b.ts', oldText: 'p', newText: 'q' },
+    ]
+    expect(diffCardModel(settled('apply_patch', JSON.stringify({
+      input: '*** Begin Patch\n*** Update File: a.ts\n@@\n-x\n+y\n*** Update File: b.ts\n@@\n-p\n+q\n*** End Patch',
+    }), { meta: { diffs, stopped: false } }))).toEqual({ card: { diffs } })
+  })
+
+  it('keeps an errored apply_patch on the generic path and has no running diff', () => {
+    expect(diffCardModel(settled('apply_patch', JSON.stringify({ input: '...' }), { isError: true }))).toBeNull()
+    expect(diffCardModel(running('apply_patch', JSON.stringify({
+      input: '*** Begin Patch\n*** Update File: a.ts\n@@\n-x\n+y\n*** End Patch',
+    })))).toBeNull()
+  })
+
+  it('adds whole-file create hunks for files an apply_patch text adds', () => {
+    const input = '*** Begin Patch\n*** Update File: a.ts\n@@\n-x\n+y\n*** Add File: b.ts\n+hello\n+world\n*** End Patch'
+    const update = { path: 'a.ts', oldText: 'x', newText: 'y', oldStart: 1, newStart: 1 }
+    expect(diffCardModel(settled('apply_patch', JSON.stringify({ input }), {
+      meta: { diffs: [update], stopped: false },
+    }))).toEqual({
+      card: { diffs: [update, { path: 'b.ts', oldText: null, newText: 'hello\nworld' }] },
+    })
+    // A stopped patch may have skipped the add, so only applied meta is shown.
+    expect(diffCardModel(settled('apply_patch', JSON.stringify({ input }), {
+      meta: { diffs: [update], stopped: true },
+    }))).toEqual({ card: { diffs: [update] } })
+  })
+
+  it('derives an added file from the patch text when metadata has no diffs', () => {
+    const input = '*** Begin Patch\n*** Add File: b.ts\n+hello\n*** End Patch'
+    expect(diffCardModel(settled('apply_patch', JSON.stringify({ input }), {
+      meta: { diffs: [], stopped: false },
+    }))).toEqual({ card: { diffs: [{ path: 'b.ts', oldText: null, newText: 'hello' }] } })
+  })
+
   it('callTimeDiffs mirrors each tool’s own presentCall semantics', () => {
     expect(callTimeDiffs('edit', JSON.stringify({ file_path: 'a.ts', old_string: 'x', new_string: '' })))
       .toEqual([{ path: 'a.ts', oldText: 'x', newText: '' }])
@@ -999,6 +1037,28 @@ describe('diffCardModel', () => {
     expect(callTimeDiffsFromArgs('bash', argsOf('{}'))).toBeNull()
     // Mid-stream the path alone is not a diff yet; the field reads as absent.
     expect(callTimeDiffsFromArgs('write', argsOf('{"file_path":"b.ts"'))).toBeNull()
+  })
+})
+
+describe('patch parsing', () => {
+  const patchText = '*** Begin Patch\n*** Update File: a.ts\n@@\n *** Add File: fake.ts\n*** Add File: b.ts\n+hello\n*** End Patch'
+
+  it('reads file headers without mistaking prefixed hunk content for one', () => {
+    expect(patchTargets(patchText)).toEqual({
+      summary: 'a.ts, b.ts',
+      filePath: undefined,
+      targets: [
+        { id: 2, label: 'a.ts', filePath: 'a.ts' },
+        { id: 5, label: 'b.ts', filePath: 'b.ts' },
+      ],
+    })
+    expect(patchAddDiffs(patchText)).toEqual([{ path: 'b.ts', oldText: null, newText: 'hello' }])
+  })
+
+  it('relativizes display labels to the session cwd', () => {
+    const targets = patchTargets('*** Begin Patch\n*** Update File: /workspace/src/a.ts\n*** End Patch', '/workspace')
+    expect(targets.summary).toBe('src/a.ts')
+    expect(targets.filePath).toBe('/workspace/src/a.ts')
   })
 })
 
@@ -1020,6 +1080,14 @@ describe('defaultOpenFor', () => {
     expect(defaultOpenFor('edit', settled('edit', true))).toBe(false)
     expect(defaultOpenFor('write', settled('write'))).toBe(false)
     expect(defaultOpenFor('write', running('write'))).toBe(false)
+  })
+
+  it('opens a settled successful apply_patch result and keeps stopped patches collapsed', () => {
+    expect(defaultOpenFor('apply_patch', settled('apply_patch'))).toBe(true)
+    expect(defaultOpenFor('apply_patch', running('apply_patch'))).toBe(false)
+    const stopped: ToolResultNode = { ...settled('apply_patch'), meta: { stopped: true } }
+    expect(defaultOpenFor('apply_patch', stopped)).toBe(false)
+    expect(defaultOpenFor('apply_patch', settled('apply_patch', true))).toBe(false)
   })
 })
 
@@ -1057,6 +1125,45 @@ describe('MutationRow', () => {
   it('stays collapsed when a settled write row mounts', () => {
     const view = render(<StartedMutationRow {...rowProps('write', settledWrite())} />)
     expect(view.container.querySelector('[data-diff-viewer]')).toBeNull()
+  })
+
+  it('auto-expands a settled apply_patch row and renders its multi-file diff', () => {
+    const patchArgs = JSON.stringify({
+      input: '*** Begin Patch\n*** Update File: a.ts\n@@\n-x\n+y\n*** Add File: b.ts\n+z\n*** End Patch',
+    })
+    const block: ToolResultNode = {
+      kind: 'tool-result', seq: 1, time: Date.now(), callId: 'c1', name: 'apply_patch',
+      call: { name: 'apply_patch', argsRaw: patchArgs },
+      callTime: 0, content: [{ type: 'text', text: 'Success. Updated the following files:' }],
+      args: argsOf(patchArgs), isError: false,
+      meta: { diffs: [{ path: 'a.ts', oldText: 'x', newText: 'y', oldStart: 1, newStart: 1 }], stopped: false },
+      subCalls: [],
+    }
+    const view = render(<StartedMutationRow {...rowProps('apply_patch', block)} />)
+    expect(view.container.querySelector('[data-diff-viewer]')).not.toBeNull()
+    expect(view.container.textContent).toContain('a.ts, b.ts')
+  })
+
+  it('links each apply_patch target and opens the clicked file', () => {
+    const patchArgs = JSON.stringify({
+      input: '*** Begin Patch\n*** Update File: a.ts\n@@\n-x\n+y\n*** Update File: b.ts\n*** Move to: c.ts\n@@\n-p\n+q\n*** End Patch',
+    })
+    const openFile = vi.fn()
+    const block: ToolResultNode = {
+      kind: 'tool-result', seq: 1, time: Date.now(), callId: 'c1', name: 'apply_patch',
+      call: { name: 'apply_patch', argsRaw: patchArgs },
+      callTime: 0, content: [], args: argsOf(patchArgs), isError: false,
+      meta: { diffs: [{ path: 'a.ts', oldText: 'x', newText: 'y', oldStart: 1, newStart: 1 }], stopped: false },
+      subCalls: [],
+    }
+    const view = render(
+      <StartedMutationRow {...rowProps('apply_patch', block)} openFile={openFile} fileMenu={() => undefined} />,
+    )
+    const links = view.container.querySelectorAll('button[class*="_fileTargetLink_"]')
+    expect(links).toHaveLength(2)
+    fireEvent.click(links[0]!)
+    expect(openFile).toHaveBeenCalledWith('a.ts')
+    expect(view.container.textContent).toContain('b.ts → c.ts')
   })
 
   it('keeps a replayed edit row collapsed', () => {
@@ -1151,7 +1258,7 @@ describe('MutationRow', () => {
     expect(resolveFilePath).toHaveBeenCalledWith('a.ts')
   })
 
-  it('registers the takeover rows for both mutation keys under the conversation locale', () => {
+  it('registers the takeover rows for all three mutation keys under the conversation locale', () => {
     // The slots service double: `inject` runs the contribution generator (the
     // framework's own inject helper does the same) and records every
     // registration the plugin makes; the client context itself is not part of
@@ -1171,6 +1278,7 @@ describe('MutationRow', () => {
     expect(registered).toEqual([
       { name: 'tool.call.toolview', key: 'edit', locale: 'conversation', priority: -1, inject: expect.any(Function) },
       { name: 'tool.call.toolview', key: 'write', locale: 'conversation', priority: -1, inject: expect.any(Function) },
+      { name: 'tool.call.toolview', key: 'apply_patch', locale: 'conversation', priority: -1, inject: expect.any(Function) },
     ])
     const edit = registered[0] as { inject: (sessionId: string) => { resolveFilePath: (path: string) => string } }
     expect(edit.inject('s1').resolveFilePath('src/a.ts')).toBe('/workspace/src/a.ts')

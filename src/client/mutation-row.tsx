@@ -22,7 +22,7 @@
  * take only the inputs they read, so a spec can render the row without
  * standing up the framework's session seats.
  */
-import { useEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import clsx from 'clsx'
 import {
   DisclosureRow, IconEditOutlineRegular, IconInspectOutlineRegular, StateDot, TextShimmer,
@@ -52,6 +52,25 @@ type MutationRowVariant = 'write' | 'edit'
 type DispatchedBlock = StartedToolCall | ToolResultNode
 /** The conversation translate seat this row's copy goes through. */
 type Translate = TranslateNS<'conversation'>
+
+/** One file an `apply_patch` call names, rendered as its own link when openable. */
+export interface RowFileTarget {
+  /** One-based line of the file header in the patch text; identifies the target within its call. */
+  id: number
+  /** Display path of a moved file's source; the source no longer exists once the move completes. */
+  from?: string | undefined
+  /** Display path of the file, or of a move's destination. */
+  label: string
+  /** Path to open; absent for a deletion or while the path is not usable. */
+  filePath: string | undefined
+}
+
+/** The summary material read from an `apply_patch` text. */
+export interface PatchTargets {
+  summary: string
+  filePath: string | undefined
+  targets: RowFileTarget[]
+}
 
 /** Full props of the registered takeover row: the keyed toolview owner
  *  currency, the file gesture seats this plugin's registration injects, and
@@ -86,6 +105,8 @@ export interface PreparingRowProps {
   t: Translate
   /** File context-menu binding for the streamed path once it closes. */
   fileMenu?: FileMenuFor | undefined
+  /** Session workspace root used to shorten `apply_patch` paths. */
+  cwd?: string | undefined
 }
 
 /** The row's shared icon (stock FileMutationRow chrome). */
@@ -116,6 +137,105 @@ function parseArgs(argsRaw: string): Record<string, unknown> | undefined {
   } catch {
     return undefined
   }
+}
+
+/** Workspace-rooted paths display relative to the session cwd (stock rule). */
+function relativize(text: string, cwd: string | undefined): string {
+  if (cwd === undefined || cwd === '') return text
+  const root = cwd.replace(/[/\\]+$/, '')
+  if (text.startsWith(`${root}/`) || text.startsWith(`${root}\\`)) return text.slice(root.length + 1)
+  return text
+}
+
+/** Whether a settled `apply_patch` result reports a stopped (partial) patch. */
+function stoppedMeta(meta: unknown): boolean {
+  return typeof meta === 'object' && meta !== null && !Array.isArray(meta)
+    && (meta as Record<string, unknown>).stopped === true
+}
+
+const PATCH_BEGIN = '*** Begin Patch'
+const PATCH_END = '*** End Patch'
+const PATCH_ADD = '*** Add File: '
+const PATCH_DELETE = '*** Delete File: '
+const PATCH_UPDATE = '*** Update File: '
+const PATCH_MOVE = '*** Move to: '
+
+/**
+ * Read the files an `apply_patch` text names, with the same file-header grammar
+ * the executor's parser accepts. A move displays `source → destination` and only
+ * its destination is openable; a deletion is not openable. Only a lone added or
+ * updated file without a move sets `filePath`. Incomplete or malformed patch
+ * text yields no targets (the row falls back to the call id until it is valid).
+ * @param input - complete patch text.
+ * @param cwd - session workspace root for shortened display paths.
+ * @returns the display summary, the single openable path, and every file target.
+ */
+export function patchTargets(input: string, cwd?: string): PatchTargets {
+  let lines = input.split(/\r?\n/u)
+  const first = lines[0]?.trim() ?? ''
+  const last = lines.at(-1)?.trim() ?? ''
+  if (['<<EOF', "<<'EOF'", '<<"EOF"'].includes(first) && last.endsWith('EOF') && lines.length >= 4) {
+    lines = lines.slice(1, -1)
+  }
+  if ((lines[0]?.trim() ?? '') !== PATCH_BEGIN || (lines.at(-1)?.trim() ?? '') !== PATCH_END) {
+    return { summary: '', filePath: undefined, targets: [] }
+  }
+  const operations: Array<{ kind: 'add' | 'update' | 'delete'; path: string; moveTo?: string; line: number }> = []
+  for (let index = 1; index < lines.length - 1; index++) {
+    const line = lines[index] ?? ''
+    // Headers sit at column 0; hunk content lines carry their ` `, `+`, or `-`
+    // prefix, so a content line that starts with `*** ` after its prefix is
+    // never mistaken for a new file header here.
+    const header = line.trimEnd()
+    if (header.startsWith(PATCH_ADD)) {
+      operations.push({ kind: 'add', path: header.slice(PATCH_ADD.length), line: index + 1 })
+    } else if (header.startsWith(PATCH_DELETE)) {
+      operations.push({ kind: 'delete', path: header.slice(PATCH_DELETE.length), line: index + 1 })
+    } else if (header.startsWith(PATCH_UPDATE)) {
+      operations.push({ kind: 'update', path: header.slice(PATCH_UPDATE.length), line: index + 1 })
+    } else if (header.startsWith(PATCH_MOVE)) {
+      const previous = operations.at(-1)
+      if (previous?.kind === 'update' && previous.moveTo === undefined) {
+        previous.moveTo = header.slice(PATCH_MOVE.length)
+      }
+    }
+  }
+  const targets = operations.map((operation): RowFileTarget => {
+    const moveTo = operation.kind === 'update' ? operation.moveTo : undefined
+    return moveTo === undefined
+      ? {
+        id: operation.line,
+        label: relativize(operation.path, cwd),
+        filePath: operation.kind === 'delete' ? undefined : operation.path,
+      }
+      : {
+        id: operation.line,
+        from: relativize(operation.path, cwd),
+        label: relativize(moveTo, cwd),
+        filePath: moveTo,
+      }
+  })
+  const summary = targets
+    .map(target => target.from === undefined ? target.label : `${target.from} → ${target.label}`)
+    .join(', ')
+  const only = operations.length === 1 ? operations[0] : undefined
+  const filePath = only?.kind === 'add' || only?.kind === 'update' && only.moveTo === undefined
+    ? only.path
+    : undefined
+  return { summary, filePath, targets }
+}
+
+/**
+ * Read the patch targets from the lazy argument view once the `input` string has
+ * closed; an unfinished patch contributes no targets.
+ * @param args - the call's lazy argument view.
+ * @param cwd - session workspace root for shortened display paths.
+ * @returns the patch targets, or undefined while `input` is absent or streaming.
+ */
+function patchTargetsOf(args: LazyToolArgs, cwd?: string): PatchTargets | undefined {
+  if (!args.complete('input')) return undefined
+  const input = args.text('input')
+  return input === undefined ? undefined : patchTargets(input, cwd)
 }
 
 /** Decoded-input granularity: the stock row reports whole kilobytes. */
@@ -150,13 +270,14 @@ export function contentKilobytes(args: LazyToolArgs): number | null {
   return Math.ceil(chars / KILOBYTE)
 }
 
-/** Row variant per wire Tool name (the two keys this plugin takes over). */
+/** Row variant per wire Tool name: `apply_patch` shares the edit variant, like the stock row. */
 function variantOf(toolName: string): MutationRowVariant {
-  return toolName === 'edit' ? 'edit' : 'write'
+  return toolName === 'write' ? 'write' : 'edit'
 }
 
 /** The stock row's title key per wire Tool name. */
-function titleKeyOf(toolName: string): 'tool.title.edit' | 'tool.title.write' {
+function titleKeyOf(toolName: string): 'tool.title.edit' | 'tool.title.write' | 'tool.title.applyPatch' {
+  if (toolName === 'apply_patch') return 'tool.title.applyPatch'
   return toolName === 'edit' ? 'tool.title.edit' : 'tool.title.write'
 }
 
@@ -168,6 +289,7 @@ function rowModel(toolName: string, block: DispatchedBlock, cwd?: string): {
   variant: MutationRowVariant
   summary: string
   filePath: string | undefined
+  fileTargets: readonly RowFileTarget[] | undefined
   body: string | null
   output: string | null
   errorSummary: string | null
@@ -176,27 +298,28 @@ function rowModel(toolName: string, block: DispatchedBlock, cwd?: string): {
   const variant = variantOf(toolName)
   const settled = 'kind' in block
   const argsRaw = (settled ? block.call?.argsRaw : block.argsRaw) ?? ''
+  const stopped = settled && stoppedMeta(block.meta)
   const state: MutationRowState = !settled ? 'running'
     : block.error?.code === 'interrupted' ? 'stopped'
-      : block.isError ? 'error' : 'ok'
+      : block.isError || stopped ? 'error' : 'ok'
   const parsed = parseArgs(argsRaw)
-  const path = parsed !== undefined
+  const patch = toolName === 'apply_patch' ? patchTargetsOf(block.args, cwd) : undefined
+  const path = patch !== undefined ? patch.filePath : parsed !== undefined
     ? (typeof parsed['file_path'] === 'string' && parsed['file_path'] !== '' ? parsed['file_path']
       : typeof parsed['path'] === 'string' ? parsed['path'] : undefined)
     : undefined
-  // Workspace-rooted paths display relative to the session cwd (stock rule).
-  const rel = (text: string): string => {
-    if (cwd === undefined || cwd === '') return text
-    const root = cwd.replace(/[/\\]+$/, '')
-    if (text.startsWith(`${root}/`) || text.startsWith(`${root}\\`)) return text.slice(root.length + 1)
-    return text
-  }
-  const summary = path !== undefined ? rel(path) : firstLine(argsRaw === '' ? block.callId : argsRaw)
+  const summary = patch !== undefined
+    ? patch.summary
+    : path !== undefined ? relativize(path, cwd) : firstLine(argsRaw === '' ? block.callId : argsRaw)
+  const fileTargets = patch !== undefined && (patch.targets.length > 1 || patch.targets.some(target => target.from !== undefined))
+    ? patch.targets
+    : undefined
   const output = settled ? (resultText(block) || null) : null
   return {
     variant,
     summary,
     filePath: path,
+    fileTargets,
     body: argsRaw === '' ? null : (parsed !== undefined ? JSON.stringify(parsed, null, 2) : argsRaw),
     output,
     errorSummary: state === 'error' && output !== null ? firstLine(output) : null,
@@ -224,19 +347,21 @@ function stateStatus(state: MutationRowState, t: Translate): string | null {
 }
 
 /**
- * Whether a row card opens by default: a settled, successful `edit` result
- * shows its replacement diff without a click — the issue-driven default
- * (「edit 的结果卡片默认展开」). Writes keep the stock collapsed default (a
- * whole-file diff is bulk), and running or errored rows stay collapsed so the
- * flow never auto-expands transient or error-only cards. The caller also gates
- * this on the call being one the user is watching (see `RECENT_RESULT_MS`):
- * replayed history stays collapsed. Pure for direct testing.
+ * Whether a row card opens by default: a settled, successful `edit` or
+ * `apply_patch` result shows its diff without a click — the issue-driven
+ * default (「edit 的结果卡片默认展开」), extended to the multi-file patch tool.
+ * Writes keep the stock collapsed default (a whole-file diff is bulk), and
+ * running, errored, or stopped-patch rows stay collapsed so the flow never
+ * auto-expands transient or error-only cards. The caller also gates this on the
+ * call being one the user is watching (see `RECENT_RESULT_MS`): replayed
+ * history stays collapsed. Pure for direct testing.
  * @param toolName - the wire Tool name.
  * @param block - the frozen dispatched or settled call slice.
  * @returns whether the row's expanded body should start open.
  */
 export function defaultOpenFor(toolName: string, block: DispatchedBlock): boolean {
-  return toolName === 'edit' && 'kind' in block && !block.isError
+  if (toolName !== 'edit' && toolName !== 'apply_patch') return false
+  return 'kind' in block && !block.isError && !stoppedMeta(block.meta)
 }
 
 /**
@@ -261,6 +386,7 @@ export function MutationRow(props: MutationRowProps) {
       <PreparingMutationRow
         toolName={props.toolName}
         block={props.block}
+        cwd={props.cwd}
         useDisclosure={props.useDisclosure}
         t={props.t}
         fileMenu={fileMenu}
@@ -288,12 +414,15 @@ export function MutationRow(props: MutationRowProps) {
  * @param props - preparing-phase row inputs.
  * @returns the non-expandable preparing row.
  */
-export function PreparingMutationRow({ toolName, block, useDisclosure, t, fileMenu }: PreparingRowProps) {
+export function PreparingMutationRow({ toolName, block, cwd, useDisclosure, t, fileMenu }: PreparingRowProps) {
   const { expanded, toggle } = useDisclosure()
   // A half-streamed path would truncate mid-directory and name the wrong file,
   // so the path shows only once its closing quote arrived (stock rule).
   const closedPath = block.args.complete('file_path') ? block.args.text('file_path') : undefined
-  const summary = closedPath === undefined || closedPath === '' ? firstLine(block.callId) : firstLine(closedPath)
+  const patch = toolName === 'apply_patch' ? patchTargetsOf(block.args, cwd) : undefined
+  const summary = patch !== undefined
+    ? patch.summary
+    : closedPath === undefined || closedPath === '' ? firstLine(block.callId) : firstLine(closedPath)
   const kilobytes = contentKilobytes(block.args)
   const size = kilobytes === null ? null : t('tool.preparing.content', { kilobytes })
   const menuProps = fileMenu?.(closedPath === undefined || closedPath === '' ? undefined : closedPath)
@@ -361,6 +490,9 @@ export function StartedMutationRow({
   const failureLine = model.state === 'error' ? model.errorSummary ?? null : null
   const summaryText = failureLine ?? model.summary
   const fileLink = model.filePath !== undefined && failureLine === null
+  // Multi-file apply_patch rows link each file, like the stock row; only a
+  // successful result exposes links (running/errored rows keep plain text).
+  const fileTargets = model.state === 'ok' && failureLine === null ? model.fileTargets : undefined
   const menuProps = fileLink ? fileMenu?.(model.filePath) : undefined
   const openFilePath = (event: MouseEvent<HTMLButtonElement>) => {
     event.stopPropagation()
@@ -401,6 +533,38 @@ export function StartedMutationRow({
               >
                 <TextShimmer>{summaryText}</TextShimmer>
               </button>
+            ) : fileTargets !== undefined ? (
+              <span className={rowCss.fileLinks}>
+                {fileTargets.map((target, index) => {
+                  const path = target.filePath
+                  const targetMenu = path === undefined ? undefined : fileMenu?.(path)
+                  return (
+                    <Fragment key={target.id}>
+                      {index > 0 && ', '}
+                      {target.from !== undefined && `${target.from} → `}
+                      {path === undefined ? (
+                        <TextShimmer>{target.label}</TextShimmer>
+                      ) : (
+                        <button
+                          type="button"
+                          className={rowCss.fileTargetLink}
+                          {...targetMenu}
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            openFile(path)
+                          }}
+                          onKeyDown={(event) => {
+                            fileLinkKeyDown(event)
+                            targetMenu?.onKeyDown?.(event)
+                          }}
+                        >
+                          <TextShimmer>{target.label}</TextShimmer>
+                        </button>
+                      )}
+                    </Fragment>
+                  )
+                })}
+              </span>
             ) : (
               <span className={clsx(rowCss.summary, failureLine !== null && rowCss.errorSummary)}>
                 <TextShimmer>{summaryText}</TextShimmer>

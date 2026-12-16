@@ -2,12 +2,12 @@
 
 # dsh-diff-viewer
 
-DSH Web GUI 的 PiUI 风格 diff 查看器插件：替换 write/edit 工具调用的 diff 渲染（原 DiffBlock）。
+DSH Web GUI 的 PiUI 风格 diff 查看器插件：替换 write/edit/apply_patch 工具调用的 diff 渲染（原 DiffBlock）。
 
-> 目标版本：**dsh 0.3.0-rc.1**（keyed toolview 契约自 0.2.1-rc.2 起未变：`phase` 三阶段 props、**每个阶段都带的 lazy `args` 视图**、框架 `useDisclosure`、注册声明的 `locale` 座位；0.2.2 追加的全局 `useContextMenu` hook 与文件行 `resolveFilePath` slot 注入在 0.3.0 仍然保留。0.3.0 的变化是运行环境而非 toolview 契约：客户端改用 React 19、`ui-primitives`/`ui-slots` 变成 `src/client/` 布局的动态插件包、官方行把 Inspect 按钮换成 `InspectButton` 原语。0.5.4 已按这些变化适配，见「0.3.0 适配」）。
+> 目标版本：**dsh 0.3.0-rc.1**（keyed toolview 契约自 0.2.1-rc.2 起未变：`phase` 三阶段 props、**每个阶段都带的 lazy `args` 视图**、框架 `useDisclosure`、注册声明的 `locale` 座位；0.2.2 追加的全局 `useContextMenu` hook 与文件行 `resolveFilePath` slot 注入在 0.3.0 仍然保留。0.3.0 的变化是运行环境而非 toolview 契约：客户端改用 React 19、`ui-primitives`/`ui-slots` 变成 `src/client/` 布局的动态插件包、官方行把 Inspect 按钮换成 `InspectButton` 原语。0.5.4 已按这些变化适配，0.5.5 追加 `apply_patch` 接管，见「0.3.0 适配」）。
 
 - **统一/并排行号**：unified 单栏默认（同一 gutter 并排显示旧/新行号），split 双栏可选（`viewMode`）
-- **真实文件行号**：已完成的 edit/write 顶层调用，行号 gutter 显示**文件中的真实行号**（GitHub 式 `@@` 位置），不是片段内 1..N 重新计数；新建文件（create）显示 1..N
+- **真实文件行号**：已完成的 edit/write/apply_patch 顶层调用，行号 gutter 显示**文件中的真实行号**（GitHub 式 `@@` 位置），不是片段内 1..N 重新计数；新建文件（create）显示 1..N
 - **变更条**：新增实心绿条、删除条纹红条；行背景色带统一延伸到最宽行
 - **词级高亮**：行内改动叠加绿/红标记，shiki 语法着色（`highlightLines`）
 - **上下文折叠**：长段未变更行折叠为"`N 行未变更`"，向上/向下/全部展开
@@ -18,10 +18,11 @@ DSH Web GUI 的 PiUI 风格 diff 查看器插件：替换 write/edit 工具调�
 
 ## 机制
 
-插件通过 **keyed 接管**替换 write/edit 的工具行渲染：ui-tool 的 `tool.call.toolview` 槽是开放 key 域，同一 key 以**更低 priority 阴影**（最低优先渲染）。插件注册 `edit`/`write` 键（priority -1，`locale: 'conversation'` 取官方行的本地化文案），接管后的行**完全复刻官方 FileMutationRow**（复用官方 ToolRow 样式 + DisclosureRow/StateDot 等平台组件，`phase === 'preparing'` 时渲染官方同款不可展开的准备行），只把展开后的 diff 卡换成 PiUI 风格 DiffViewer——**不改任何核心，纯插件**，卸载即还原官方行。
+插件通过 **keyed 接管**替换 write/edit/apply_patch 的工具行渲染：ui-tool 的 `tool.call.toolview` 槽是开放 key 域，同一 key 以**更低 priority 阴影**（最低优先渲染）。插件注册 `edit`/`write`/`apply_patch` 键（priority -1，`locale: 'conversation'` 取官方行的本地化文案），接管后的行**完全复刻官方 FileMutationRow**（复用官方 ToolRow 样式 + DisclosureRow/StateDot 等平台组件，`phase === 'preparing'` 时渲染官方同款不可展开的准备行），只把展开后的 diff 卡换成 PiUI 风格 DiffViewer——**不改任何核心，纯插件**，卸载即还原官方行。
 
 - **三阶段 props**：0.2.1-rc.2 起（0.2.2 未变）的 toolview owner 显式给出 `phase`（`preparing`/`start`/`result`），**每个阶段都带同一份 lazy `args` 视图**（`has`/`complete`/`text`/`stringLength`，preparing 阶段可能还在增长），所以 `PreparingToolCall` 不再是“没有参数”——准备行能立刻显示已闭合的 `file_path` 和已到达的内容大小（KB）。`start` 另有 `argsRaw`，`result` 是 `ToolResultNode`（`call`/`args`/`name`/`meta`/`isError`）。**0.2.1 移除了旧的 slot 级 `useToolCallArgumentsPartial` hook**，插件不再依赖它。
-- **文件右键菜单（0.2.2 起）**：官方文件行在 0.2.2 把路径接到全局 `useContextMenu`，并在注册时注入 `resolveFilePath`（按手势发生时的 Session `workingDirectory` 解析）。接管行同样声明 `sessions` 注入并把菜单绑到路径上，因此右键/Shift+F10 打开的文件菜单与官方行一致；没有这个 hook 的旧宿主自动退化为普通点击打开。`apply_patch` 自 0.2.3-alpha.2 起**默认跟随 `edit` 打开**（官方 `FileMutationRow` 同时注册 `apply_patch`/`edit`/`write`），本插件仍只接管 `edit`/`write`，`apply_patch` 的多文件 patch 行由官方行渲染。
+- **文件右键菜单（0.2.2 起）**：官方文件行在 0.2.2 把路径接到全局 `useContextMenu`，并在注册时注入 `resolveFilePath`（按手势发生时的 Session `workingDirectory` 解析）。接管行同样声明 `sessions` 注入并把菜单绑到路径上，因此右键/Shift+F10 打开的文件菜单与官方行一致；没有这个 hook 的旧宿主自动退化为普通点击打开。`apply_patch` 自 0.2.3-alpha.2 起**默认跟随 `edit` 打开**（官方 `FileMutationRow` 同时注册 `apply_patch`/`edit`/`write`）；本插件 0.5.5 起同样接管 `apply_patch`。
+- **apply_patch（0.5.5 起）**：接管行从 patch 文本解析 `*** Add/Update/Delete File` / `*** Move to` 文件头，生成与官方行一致的多文件摘要（单文件仍是整行链接；多文件或 move 时每个文件各自可点，删除不可点）；展开后的 DiffViewer 按文件分区渲染全部 hunk（来自 `meta.diffs`，host shadow 复算 `structuredPatch` 为 update/delete hunk 补上 `oldStart`/`newStart` 真实行号；create 的整文件 diff 由客户端从 patch 文本派生，因为核心 meta 有意省略 creations）。落定的成功 `apply_patch` 与 `edit` 一样自动展开（60s 内、每行只决定一次）；`stopped` 的残缺 patch 标记为 error 状态、保持折叠并显示失败摘要。
 - **展开状态归框架**：行不再自带 `useState`，改用 owner 注入的 `useDisclosure`（绑定所属 Turn 的重置源）。所以 Chat 的「收起时机」设置直接生效：Turn 折叠时框架把 generation 推进一格，卡片自行收起——本插件**不会**把它重新打开（每行只决定一次）。"落定即默认展开"只在结果事件时间戳距今 60s 内生效，因此重放/刷新出来的历史卡片保持折叠
 - **真实行号机制**：核心的 `FileDiff` 契约只有 `{ path, oldText, newText }`，工具执行时 hunk 的真实起始行（`structuredPatch` 的 `oldStart`/`newStart`）被核心丢弃。插件的 host 半（`lib/index.js`）监听 `agent/created`，在每个 agent 自己的 layer 上 re-register 一份 `edit`/`write` **shadow 定义**（官方 schedule 插件同款模式）：schema/render/execute 全部**原样复用原定义**（`...original`），只替换 `output.presentationMeta` 为带行号的版本——用与核心相同的 `structuredPatch`（context 3）复算 hunk，把 `oldStart`/`newStart` 镌进 meta 的 diffs。零额外 diff 计算（同一次 `structuredPatch` 多带两个字段），文件读写语义不变（execute 引用原闭包）。
 - **行号透传**：`oldStart`/`newStart` 随 `tool/result` 的 meta 落盘，穿过核心 `diffsFromMeta` 的窄化（只校验三个固定字段、额外字段原样保留）与插件自身的 `narrowDiffs`（畸形值拒绝），到达 DiffViewer 渲染真实行号。
@@ -37,6 +38,7 @@ DSH Web GUI 的 PiUI 风格 diff 查看器插件：替换 write/edit 工具调�
 - **Inspect 按钮**：0.3.0 从官方 `ToolRow.module.css` 删掉了 `.inspectButton`（官方行改用 `InspectButton` 原语，并通过行根的 `data-inspect-scope` 控制悬停显形）。接管行不能依赖已不存在的 class，因此在 `mutation-row.module.css` 里保留一份同款 pill 样式，并给自己的行根加上 `data-inspect-scope`。
 - **测试 alias**：`ui-primitives`/`ui-slots` 的浏览器代码搬到了 `src/client/`，包根变成空的 Host 入口；`vitest.config.ts` 的 alias 改指 `src/client/index.ts`，并同时接受 `/client` 写法。
 - **`engines.dsh` 改为 `>=0.3.0-rc.1`**：0.5.4 的 bundle 内联 0.3.0 的官方行样式，并按 React 19 编译；0.2.x 用户继续用 0.5.3。
+- **`apply_patch` 接管（0.5.5）**：0.2.3-alpha.2 起 `apply_patch` 默认开启，官方 `FileMutationRow` 同时注册三个 key；插件此前只注册 `edit`/`write`，导致 patch 行由官方行渲染且不自动展开。0.5.5 注册 `apply_patch`、支持多文件摘要与 DiffViewer 分区，host shadow 为 `apply_patch` 的 update/delete hunk 补行号（creations 仍按核心约定不进 meta，由客户端从 patch 文本派生整文件 diff）。
 
 ## 效果
 

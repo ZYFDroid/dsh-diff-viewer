@@ -9,8 +9,8 @@
  * gutter needs.
  *
  * This host half closes that gap WITHOUT touching core: for every agent
- * composed after this plugin loads, it re-registers the `edit`/`write`
- * definitions through that agent's OWN layer (`agent.ctx` — the documented
+ * composed after this plugin loads, it re-registers the `edit`/`write` (and,
+ * for anchored multi-file hunks, `apply_patch`) definitions through that agent's OWN layer (`agent.ctx` — the documented
  * shadowing seat: an agent's own-layer registration wins over the preset
  * standing layer's same-named tool, and plain duplicate registration on the
  * same layer is what the registry rejects, so the agent seat is the only

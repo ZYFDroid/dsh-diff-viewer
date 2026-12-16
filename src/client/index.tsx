@@ -31,7 +31,7 @@ import { MutationRow } from './mutation-row.tsx'
 export const inject = ['slots', 'sessions']
 
 /** The tool keys this plugin takes over (the wire tools that emit diff cards). */
-const MUTATION_TOOLS = ['edit', 'write'] as const
+const MUTATION_TOOLS = ['edit', 'write', 'apply_patch'] as const
 
 /**
  * Dictionary namespace the takeover row's copy is translated through; the

@@ -8,8 +8,8 @@
  * gutter needs.
  *
  * This host half closes that gap WITHOUT touching core: for every agent
- * composed after this plugin loads, it re-registers the `edit`/`write`
- * definitions through that agent's OWN layer (`agent.ctx` — the documented
+ * composed after this plugin loads, it re-registers the `edit`/`write` (and,
+ * for anchored multi-file hunks, `apply_patch`) definitions through that agent's OWN layer (`agent.ctx` — the documented
  * shadowing seat: an agent's own-layer registration wins over the preset
  * standing layer's same-named tool, and plain duplicate registration on the
  * same layer is what the registry rejects, so the agent seat is the only
@@ -145,6 +145,68 @@ function enhanceTool(original: ToolDefinitionLike): ToolDefinitionLike {
   }
 }
 
+/** One file change recorded inside an `apply_patch` operation. */
+interface PatchChangeLike {
+  path?: unknown
+  before?: unknown
+  after?: unknown
+}
+
+/** One operation of the `apply_patch` commit value. */
+interface PatchOperationLike {
+  status?: unknown
+  changes?: unknown
+}
+
+/** The `apply_patch` commit value fields this host half reads. */
+interface ApplyPatchValueLike {
+  cancelled?: unknown
+  operations?: unknown
+}
+
+/** Shadow-clone the `apply_patch` definition: identical behavior, but the meta
+ *  diffs carry each applied hunk's real `oldStart`/`newStart`. The clone keeps
+ *  the original definition's schema/render/execute and replaces only the
+ *  presentation-meta projector, mirroring the core's completed/failed
+ *  operations and skipped creations while adding the file anchors. */
+function enhanceApplyPatch(original: ToolDefinitionLike): ToolDefinitionLike {
+  return {
+    ...original,
+    output: {
+      ...(original.output as object),
+      presentationMeta(_args: unknown, value: unknown): unknown {
+        const v = (typeof value === 'object' && value !== null ? value : {}) as ApplyPatchValueLike
+        const operations: unknown[] = Array.isArray(v.operations) ? v.operations : []
+        const diffs: EnhancedDiff[] = []
+        for (const op of operations) {
+          if (typeof op !== 'object' || op === null) continue
+          const { status, changes } = op as PatchOperationLike
+          if (status !== 'completed' && status !== 'failed') continue
+          if (!Array.isArray(changes)) continue
+          for (const change of changes) {
+            if (typeof change !== 'object' || change === null) continue
+            const { path, before, after } = change as PatchChangeLike
+            // Creations store no diff, matching the core's patch meta; the
+            // client row keeps the call-time/generic presentation for them.
+            if (typeof path !== 'string' || typeof before !== 'string') continue
+            if (after !== null && typeof after !== 'string') continue
+            if (after === null) {
+              // A removal keeps the core's whole-file text and gains the first
+              // line anchor; there is no new side to number.
+              diffs.push({ path, oldText: before, newText: '', oldStart: 1 })
+            } else {
+              diffs.push(...hunksWithLineNumbers(path, before, after))
+            }
+          }
+        }
+        const stopped = v.cancelled === true || operations.some(op =>
+          typeof op === 'object' && op !== null && (op as PatchOperationLike).status !== 'completed')
+        return { diffs, stopped }
+      },
+    },
+  }
+}
+
 /** Host entry: shadow-register line-number-carrying edit/write into every
  *  agent composed after this plugin loads (the schedule-plugin pattern:
  *  `agent/created` → an effect owned by the exact `agent.ctx`, so the shadow
@@ -156,7 +218,7 @@ export function apply(ctx: PluginContext): void {
     const stop = ctx.on('agent/created', ({ agent }) => {
       void agent.ctx.effect(() => {
         const disposers: Array<() => void> = []
-        for (const name of ['edit', 'write']) {
+        for (const name of ['edit', 'write', 'apply_patch']) {
           // The agent-scoped view: the agent OBJECT is the scope key, so the
           // lookup sees the preset standing layer (edit/write live on the
           // agent plane, not the global layer). Registration through the same
@@ -169,7 +231,9 @@ export function apply(ctx: PluginContext): void {
           // finds the FIRST shadow already visible skips instead of throwing.
           const current = agent.ctx.tools.get(name, agent as object)
           if (current !== undefined && current !== original) continue
-          disposers.push(agent.ctx.tools.register(enhanceTool(original)))
+          disposers.push(agent.ctx.tools.register(name === 'apply_patch'
+            ? enhanceApplyPatch(original)
+            : enhanceTool(original)))
         }
         return () => { for (const dispose of disposers) dispose() }
       }, 'dsh-diff-viewer.line-numbers')
